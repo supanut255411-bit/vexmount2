@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "vexmount",
+  "version": "${version}",
+  "name": "VexMount",
+  "description": "Mounted-AI expansion for VexBot 3.2.5. Every command lives under /vexbot vexmount.",
+  "authors": [],
+  "license": "All-Rights-Reserved",
+  "environment": "*",
+  "mixins": ["vexmount.mixins.json"],
+  "entrypoints": {
+    "main": ["dev.vexmount.VexMountInitializer"]
+  },
+  "depends": {
+    "fabricloader": ">=0.18.0",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  },
+  "recommends": {
+    "vexbot": ">=3.2.5"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.vexmount.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "EntityDiscardMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

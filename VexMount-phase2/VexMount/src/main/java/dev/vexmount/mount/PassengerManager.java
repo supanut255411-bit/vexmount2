@@ -13,12 +13,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Passenger operations. Everything uses real Minecraft riding (startRiding/stopRiding) and then verifies
- * the result against the entity, so a vehicle that refuses a passenger is reported (and the reason is kept
- * in the mount's lastError for the debug command) instead of being recorded. Phase 1/2 use native seats
- * only; capacities above a vehicle's native capacity are rejected.
+ * Passenger operations. Everything uses real Minecraft riding
+ * (startRiding/stopRiding) and verifies the result against the entity.
+ *
+ * Phase 1/2 use native seats only. Capacities above a vehicle's
+ * native capacity are rejected.
  */
 public final class PassengerManager {
+
     public record Result(boolean ok, String message) {}
 
     public static final double MAX_ASSIGN_DISTANCE = 32.0;
@@ -29,229 +31,653 @@ public final class PassengerManager {
         this.manager = manager;
     }
 
-    private static Result success(String m) { return new Result(true, m); }
-    private static Result failure(String m) { return new Result(false, m); }
+    private static Result success(String message) {
+        return new Result(true, message);
+    }
 
-    private static String canonical(ManagedMount m, String botName) {
+    private static Result failure(String message) {
+        return new Result(false, message);
+    }
+
+    private static String canonical(ManagedMount mount, String botName) {
         if (botName == null) return null;
-        for (String p : m.passengers()) if (p.equalsIgnoreCase(botName)) return p;
+
+        for (String passenger : mount.passengers()) {
+            if (passenger.equalsIgnoreCase(botName)) {
+                return passenger;
+            }
+        }
+
         return null;
     }
 
-    private void finish(MinecraftServer server, ManagedMount m, Entity mount) {
-        manager.syncOrder(server, m, mount);
+    private void finish(
+            MinecraftServer server,
+            ManagedMount mountData,
+            Entity mount
+    ) {
+        manager.syncOrder(server, mountData, mount);
         manager.reindex();
         manager.markDirty();
     }
 
-    // ---------------------------------------------------------------- capacity
+    // ----------------------------------------------------------------
+    // CAPACITY
+    // ----------------------------------------------------------------
 
-    public Result setCapacity(ManagedMount m, int n) {
-        MountCapability cap = manager.capabilityOf(m);
-        if (cap == null) return failure("Mount " + m.id() + " has an unknown type (" + m.typeId() + ").");
-        if (n < 1 || n > 4) return failure("Capacity must be between 1 and 4.");
-        if (n > cap.nativeCapacity()) {
-            return failure(cap.shortName() + " has " + cap.nativeCapacity() + " native seat(s); VexMount has no custom seat system yet, so "
-                    + n + " is not possible.");
+    public Result setCapacity(ManagedMount mount, int capacity) {
+        MountCapability cap = manager.capabilityOf(mount);
+
+        if (cap == null) {
+            return failure(
+                    "Mount " + mount.id()
+                            + " has an unknown type (" + mount.typeId() + ")."
+            );
         }
-        if (n < m.passengers().size() + m.reservations().size()) {
-            return failure("Mount " + m.id() + " carries or holds seats for " + (m.passengers().size() + m.reservations().size())
-                    + " rider(s). Resolve them first; lowering capacity never ejects anyone.");
+
+        if (capacity < 1 || capacity > 4) {
+            return failure("Capacity must be between 1 and 4.");
         }
-        m.setCapacity(n);
+
+        if (capacity > cap.nativeCapacity()) {
+            return failure(
+                    cap.shortName() + " has " + cap.nativeCapacity()
+                            + " native seat(s); VexMount has no custom seat system yet, so "
+                            + capacity + " is not possible."
+            );
+        }
+
+        if (capacity < mount.passengers().size()
+                + mount.reservations().size()) {
+
+            return failure(
+                    "Mount " + mount.id()
+                            + " carries or holds seats for "
+                            + (mount.passengers().size()
+                            + mount.reservations().size())
+                            + " rider(s). Resolve them first; lowering capacity never ejects anyone."
+            );
+        }
+
+        mount.setCapacity(capacity);
         manager.markDirty();
-        return success("Mount " + m.id() + " capacity set to " + n + ".");
+
+        return success(
+                "Mount " + mount.id()
+                        + " capacity set to " + capacity + "."
+        );
     }
 
-    // ---------------------------------------------------------------- add / remove / clear
+    // ----------------------------------------------------------------
+    // ADD PASSENGER
+    // ----------------------------------------------------------------
 
-    public Result add(MinecraftServer server, ManagedMount m, String botName) {
-        Result r = addInternal(server, m, botName);
-        m.setLastError(r.ok() ? "" : r.message());
-        return r;
+    public Result add(
+            MinecraftServer server,
+            ManagedMount mount,
+            String botName
+    ) {
+        Result result = addInternal(server, mount, botName);
+
+        mount.setLastError(
+                result.ok() ? "" : result.message()
+        );
+
+        return result;
     }
 
-    private Result addInternal(MinecraftServer server, ManagedMount m, String botName) {
-        Entity mount = manager.resolveEntity(server, m);
-        if (mount == null) return failure("Mount " + m.id() + " is not loaded.");
-        ServerPlayerEntity bot = VexBotIntegration.resolveBot(server, botName);
-        if (bot == null) return failure("'" + botName + "' is not an online VexBot bot.");
-        if (!bot.isAlive()) return failure(bot.getNameForScoreboard() + " is dead.");
+    private Result addInternal(
+            MinecraftServer server,
+            ManagedMount mountData,
+            String botName
+    ) {
+        Entity mount = manager.resolveEntity(server, mountData);
+
+        if (mount == null) {
+            return failure(
+                    "Mount " + mountData.id() + " is not loaded."
+            );
+        }
+
+        ServerPlayerEntity bot =
+                VexBotIntegration.resolveBot(server, botName);
+
+        if (bot == null) {
+            return failure(
+                    "'" + botName + "' is not an online VexBot bot."
+            );
+        }
+
+        if (!bot.isAlive()) {
+            return failure(
+                    bot.getNameForScoreboard() + " is dead."
+            );
+        }
+
         String name = bot.getNameForScoreboard();
 
-        if (canonical(m, name) != null) return failure(name + " is already a passenger of mount " + m.id() + ".");
+        if (canonical(mountData, name) != null) {
+            return failure(
+                    name + " is already a passenger of mount "
+                            + mountData.id() + "."
+            );
+        }
+
         var other = manager.ofBot(name);
-        if (other.isPresent() && !other.get().id().equals(m.id())) {
-            return failure(name + " is already assigned to mount " + other.get().id() + ". Remove it there first.");
+
+        if (other.isPresent()
+                && !other.get().id().equals(mountData.id())) {
+
+            return failure(
+                    name + " is already assigned to mount "
+                            + other.get().id() + ". Remove it there first."
+            );
         }
-        if (bot.hasVehicle()) return failure(name + " is already riding something else. Dismount it first.");
-        if (m.passengers().size() + m.reservedSeatsExcept(name) >= m.capacity()) {
-            return failure("Mount " + m.id() + " is full (" + m.passengers().size() + " aboard, "
-                    + m.reservedSeatsExcept(name) + " held, capacity " + m.capacity() + ").");
+
+        if (bot.hasVehicle()) {
+            return failure(
+                    name + " is already riding something else. Dismount it first."
+            );
         }
-        if (Compat.worldOf(bot) != Compat.worldOf(mount)) return failure(name + " is in a different dimension than mount " + m.id() + ".");
+
+        if (mountData.passengers().size()
+                + mountData.reservedSeatsExcept(name)
+                >= mountData.capacity()) {
+
+            return failure(
+                    "Mount " + mountData.id() + " is full ("
+                            + mountData.passengers().size()
+                            + " aboard, "
+                            + mountData.reservedSeatsExcept(name)
+                            + " held, capacity "
+                            + mountData.capacity() + ")."
+            );
+        }
+
+        if (Compat.worldOf(bot) != Compat.worldOf(mount)) {
+            return failure(
+                    name + " is in a different dimension than mount "
+                            + mountData.id() + "."
+            );
+        }
+
         if (bot.distanceTo(mount) > MAX_ASSIGN_DISTANCE) {
-            return failure(name + " is more than " + (int) MAX_ASSIGN_DISTANCE + " blocks from mount " + m.id() + ".");
+            return failure(
+                    name + " is more than "
+                            + (int) MAX_ASSIGN_DISTANCE
+                            + " blocks from mount "
+                            + mountData.id() + "."
+            );
         }
 
-        MountCapability cap = manager.capabilityOf(m);
-        String restriction = restriction(cap, mount, name);
-        if (restriction != null) return failure(restriction);
+        MountCapability cap = manager.capabilityOf(mountData);
 
-        if (bot.isSneaking()) bot.setSneaking(false); // sneaking blocks riding
+        String restriction = restriction(cap, mount, name);
+
+        if (restriction != null) {
+            return failure(restriction);
+        }
+
+        // Sneaking can prevent mounting.
+        if (bot.isSneaking()) {
+            bot.setSneaking(false);
+        }
+
+        // Minecraft 1.21.11 ServerPlayerEntity API.
+        // First attempt: normal mounting.
         boolean started = bot.startRiding(mount, false, true);
 
-if (!started) {
-    started = bot.startRiding(mount, true, true);
-}
-        }
+        // Second attempt: force mounting if the first attempt fails.
         if (!started || bot.getVehicle() != mount) {
-            return failure("Minecraft refused to seat " + name + " on mount " + m.id() + describe(mount, cap) + ".");
+            started = bot.startRiding(mount, true, true);
         }
-        m.passengers().add(name);
-        m.reservations().remove(name.toLowerCase());
-        finish(server, m, mount);
-        return success(name + " is now in seat " + (m.passengers().indexOf(name) + 1) + " of mount " + m.id() + ".");
+
+        // Verify that Minecraft actually mounted the bot.
+        if (!started || bot.getVehicle() != mount) {
+            return failure(
+                    "Minecraft refused to seat "
+                            + name
+                            + " on mount "
+                            + mountData.id()
+                            + describe(mount, cap)
+                            + "."
+            );
+        }
+
+        mountData.passengers().add(name);
+        mountData.reservations().remove(name.toLowerCase());
+
+        finish(server, mountData, mount);
+
+        return success(
+                name + " is now in seat "
+                        + (mountData.passengers().indexOf(name) + 1)
+                        + " of mount "
+                        + mountData.id() + "."
+        );
     }
 
-    /** Mounting restrictions (config.horse) for the horse family; null = allowed. */
-    private static String restriction(MountCapability cap, Entity mount, String botName) {
-        if (cap == null || !MountRegistry.isHorseFamily(cap.shortName())) return null;
-        VexMountConfig.HorseSettings h = VexMountConfig.get().horse;
-        if (h.requireSaddle && mount instanceof LivingEntity lv && lv.getEquippedStack(EquipmentSlot.SADDLE).isEmpty()) {
-            return "Mounting restriction: " + cap.shortName() + " has no saddle (horse.requireSaddle is on).";
+    // ----------------------------------------------------------------
+    // MOUNTING RESTRICTIONS
+    // ----------------------------------------------------------------
+
+    private static String restriction(
+            MountCapability cap,
+            Entity mount,
+            String botName
+    ) {
+        if (cap == null
+                || !MountRegistry.isHorseFamily(cap.shortName())) {
+            return null;
         }
-        if (!h.allowBabies && mount instanceof LivingEntity lv && lv.isBaby()) {
-            return "Mounting restriction: baby mounts are not allowed (horse.allowBabies is off).";
+
+        VexMountConfig.HorseSettings horse =
+                VexMountConfig.get().horse;
+
+        if (horse.requireSaddle
+                && mount instanceof LivingEntity living
+                && living.getEquippedStack(EquipmentSlot.SADDLE).isEmpty()) {
+
+            return "Mounting restriction: "
+                    + cap.shortName()
+                    + " has no saddle (horse.requireSaddle is on).";
         }
-        if (!h.allowedTeams.isEmpty()) {
+
+        if (!horse.allowBabies
+                && mount instanceof LivingEntity living
+                && living.isBaby()) {
+
+            return "Mounting restriction: baby mounts are not allowed "
+                    + "(horse.allowBabies is off).";
+        }
+
+        if (!horse.allowedTeams.isEmpty()) {
             String team = VexBotIntegration.teamOf(botName);
-            boolean ok = false;
-            if (team != null) for (String t : h.allowedTeams) if (t.equalsIgnoreCase(team)) ok = true;
-            if (!ok) return "Mounting restriction: " + botName + "'s team may not use horses (horse.allowedTeams).";
+
+            boolean allowed = false;
+
+            if (team != null) {
+                for (String allowedTeam : horse.allowedTeams) {
+                    if (allowedTeam.equalsIgnoreCase(team)) {
+                        allowed = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!allowed) {
+                return "Mounting restriction: "
+                        + botName
+                        + "'s team may not use horses "
+                        + "(horse.allowedTeams).";
+            }
         }
+
         return null;
     }
 
-    private static String describe(Entity mount, MountCapability cap) {
-        StringBuilder sb = new StringBuilder(" (");
-        sb.append(mount.getPassengerList().size()).append(" real passenger(s)");
-        if (mount instanceof LivingEntity lv) {
-            sb.append(", baby=").append(lv.isBaby());
-            sb.append(", saddle=").append(!lv.getEquippedStack(EquipmentSlot.SADDLE).isEmpty());
-            sb.append(", body item=").append(lv.getEquippedStack(EquipmentSlot.BODY).isEmpty() ? "none" : "present");
+    // ----------------------------------------------------------------
+    // MOUNT DEBUG INFORMATION
+    // ----------------------------------------------------------------
+
+    private static String describe(
+            Entity mount,
+            MountCapability cap
+    ) {
+        StringBuilder description = new StringBuilder(" (");
+
+        description.append(mount.getPassengerList().size())
+                .append(" real passenger(s)");
+
+        if (mount instanceof LivingEntity living) {
+            description.append(", baby=")
+                    .append(living.isBaby());
+
+            description.append(", saddle=")
+                    .append(!living.getEquippedStack(
+                            EquipmentSlot.SADDLE
+                    ).isEmpty());
+
+            description.append(", body item=")
+                    .append(
+                            living.getEquippedStack(
+                                    EquipmentSlot.BODY
+                            ).isEmpty()
+                                    ? "none"
+                                    : "present"
+                    );
         }
-        if (cap != null && cap.requiresHarness()) sb.append(", needs harness");
-        return sb.append(")").toString();
+
+        if (cap != null && cap.requiresHarness()) {
+            description.append(", needs harness");
+        }
+
+        return description.append(")").toString();
     }
 
-    public Result remove(MinecraftServer server, ManagedMount m, String botName) {
-        String name = canonical(m, botName);
+    // ----------------------------------------------------------------
+    // REMOVE PASSENGER
+    // ----------------------------------------------------------------
+
+    public Result remove(
+            MinecraftServer server,
+            ManagedMount mountData,
+            String botName
+    ) {
+        String name = canonical(mountData, botName);
+
         if (name == null) {
-            if (m.reservations().remove(botName == null ? "" : botName.toLowerCase()) != null) {
-                return success("Released the seat held for " + botName + " on mount " + m.id() + ".");
+            if (mountData.reservations().remove(
+                    botName == null ? "" : botName.toLowerCase()
+            ) != null) {
+
+                return success(
+                        "Released the seat held for "
+                                + botName
+                                + " on mount "
+                                + mountData.id() + "."
+                );
             }
-            return failure(botName + " is not a passenger of mount " + m.id() + ".");
+
+            return failure(
+                    botName + " is not a passenger of mount "
+                            + mountData.id() + "."
+            );
         }
-        Entity mount = manager.resolveEntity(server, m);
-        ServerPlayerEntity bot = VexBotIntegration.resolveBot(server, name);
-        if (bot != null && mount != null && bot.getVehicle() == mount) bot.stopRiding();
-        m.passengers().remove(name);
-        m.reservations().remove(name.toLowerCase());
-        if (mount != null) finish(server, m, mount);
-        else {
+
+        Entity mount =
+                manager.resolveEntity(server, mountData);
+
+        ServerPlayerEntity bot =
+                VexBotIntegration.resolveBot(server, name);
+
+        if (bot != null
+                && mount != null
+                && bot.getVehicle() == mount) {
+
+            bot.stopRiding();
+        }
+
+        mountData.passengers().remove(name);
+        mountData.reservations().remove(name.toLowerCase());
+
+        if (mount != null) {
+            finish(server, mountData, mount);
+        } else {
             manager.reindex();
             manager.markDirty();
         }
-        return success(name + " left mount " + m.id() + ".");
+
+        return success(
+                name + " left mount "
+                        + mountData.id() + "."
+        );
     }
 
-    /** Bookkeeping only, for a bot that is already off the mount (used by ReturnManager). */
-    public void dropSilently(MinecraftServer server, ManagedMount m, String name, Entity mount) {
-        m.passengers().remove(name);
-        if (mount != null) finish(server, m, mount);
-        else manager.reindex();
-    }
+    // ----------------------------------------------------------------
+    // SILENT PASSENGER REMOVAL
+    // ----------------------------------------------------------------
 
-    public Result clear(MinecraftServer server, ManagedMount m) {
-        if (m.passengers().isEmpty() && m.reservations().isEmpty()) return failure("Mount " + m.id() + " has no passengers.");
-        int n = m.passengers().size();
-        Entity mount = manager.resolveEntity(server, m);
-        for (String name : new ArrayList<>(m.passengers())) {
-            ServerPlayerEntity bot = VexBotIntegration.resolveBot(server, name);
-            if (bot != null && mount != null && bot.getVehicle() == mount) bot.stopRiding();
+    /**
+     * Bookkeeping only, for a bot that is already off the mount.
+     * Used by ReturnManager.
+     */
+    public void dropSilently(
+            MinecraftServer server,
+            ManagedMount mountData,
+            String name,
+            Entity mount
+    ) {
+        mountData.passengers().remove(name);
+
+        if (mount != null) {
+            finish(server, mountData, mount);
+        } else {
+            manager.reindex();
         }
-        m.passengers().clear();
-        m.reservations().clear();
-        if (mount != null) finish(server, m, mount);
-        else {
+    }
+
+    // ----------------------------------------------------------------
+    // CLEAR PASSENGERS
+    // ----------------------------------------------------------------
+
+    public Result clear(
+            MinecraftServer server,
+            ManagedMount mountData
+    ) {
+        if (mountData.passengers().isEmpty()
+                && mountData.reservations().isEmpty()) {
+
+            return failure(
+                    "Mount " + mountData.id() + " has no passengers."
+            );
+        }
+
+        int count = mountData.passengers().size();
+
+        Entity mount =
+                manager.resolveEntity(server, mountData);
+
+        for (String name : new ArrayList<>(
+                mountData.passengers()
+        )) {
+            ServerPlayerEntity bot =
+                    VexBotIntegration.resolveBot(server, name);
+
+            if (bot != null
+                    && mount != null
+                    && bot.getVehicle() == mount) {
+
+                bot.stopRiding();
+            }
+        }
+
+        mountData.passengers().clear();
+        mountData.reservations().clear();
+
+        if (mount != null) {
+            finish(server, mountData, mount);
+        } else {
             manager.reindex();
             manager.markDirty();
         }
-        return success("Removed " + n + " passenger(s) from mount " + m.id() + ".");
+
+        return success(
+                "Removed " + count
+                        + " passenger(s) from mount "
+                        + mountData.id() + "."
+        );
     }
 
-    // ---------------------------------------------------------------- seats / pilot
+    // ----------------------------------------------------------------
+    // SEATS / PILOT
+    // ----------------------------------------------------------------
 
-    public Result setSeat(MinecraftServer server, ManagedMount m, String botName, int seat) {
-        String name = canonical(m, botName);
-        if (name == null) return failure(botName + " is not a passenger of mount " + m.id() + ".");
-        Entity mount = manager.resolveEntity(server, m);
-        if (mount == null) return failure("Mount " + m.id() + " is not loaded.");
-        if (seat < 1 || seat > m.capacity()) return failure("Seat must be between 1 and " + m.capacity() + " for mount " + m.id() + ".");
-        if (seat > m.passengers().size()) {
-            return failure("Seats fill in order; mount " + m.id() + " has " + m.passengers().size() + " passenger(s), so valid seats are 1-"
-                    + m.passengers().size() + ".");
+    public Result setSeat(
+            MinecraftServer server,
+            ManagedMount mountData,
+            String botName,
+            int seat
+    ) {
+        String name = canonical(mountData, botName);
+
+        if (name == null) {
+            return failure(
+                    botName + " is not a passenger of mount "
+                            + mountData.id() + "."
+            );
         }
-        int current = m.passengers().indexOf(name) + 1;
-        if (current == seat) return success(name + " already sits in seat " + seat + ".");
 
-        MountCapability cap = manager.capabilityOf(m);
-        if (cap != null && cap.canFly() && !mount.isOnGround()) {
-            return failure("Mount " + m.id() + " is airborne. Re-seating dismounts bots for a moment and would drop them; land it first.");
+        Entity mount =
+                manager.resolveEntity(server, mountData);
+
+        if (mount == null) {
+            return failure(
+                    "Mount " + mountData.id() + " is not loaded."
+            );
         }
 
-        List<String> desired = new ArrayList<>(m.passengers());
+        if (seat < 1 || seat > mountData.capacity()) {
+            return failure(
+                    "Seat must be between 1 and "
+                            + mountData.capacity()
+                            + " for mount "
+                            + mountData.id() + "."
+            );
+        }
+
+        if (seat > mountData.passengers().size()) {
+            return failure(
+                    "Seats fill in order; mount "
+                            + mountData.id()
+                            + " has "
+                            + mountData.passengers().size()
+                            + " passenger(s), so valid seats are 1-"
+                            + mountData.passengers().size()
+                            + "."
+            );
+        }
+
+        int current =
+                mountData.passengers().indexOf(name) + 1;
+
+        if (current == seat) {
+            return success(
+                    name + " already sits in seat "
+                            + seat + "."
+            );
+        }
+
+        MountCapability cap =
+                manager.capabilityOf(mountData);
+
+        if (cap != null
+                && cap.canFly()
+                && !mount.isOnGround()) {
+
+            return failure(
+                    "Mount " + mountData.id()
+                            + " is airborne. Re-seating dismounts bots "
+                            + "for a moment and would drop them; land it first."
+            );
+        }
+
+        // Construct the desired passenger order.
+        List<String> desired =
+                new ArrayList<>(mountData.passengers());
+
         desired.remove(name);
         desired.add(seat - 1, name);
 
-        int k = 0;
-        while (k < desired.size() && desired.get(k).equals(m.passengers().get(k))) k++;
+        // Find the first passenger whose seat changes.
+        int unchanged = 0;
 
-        List<ServerPlayerEntity> moving = new ArrayList<>();
-        for (int i = k; i < desired.size(); i++) {
-            ServerPlayerEntity b = VexBotIntegration.resolveBot(server, desired.get(i));
-            if (b == null || b.getVehicle() != mount) {
-                return failure("Cannot re-seat: " + desired.get(i) + " is not aboard right now.");
+        while (unchanged < desired.size()
+                && desired.get(unchanged).equals(
+                        mountData.passengers().get(unchanged)
+                )) {
+
+            unchanged++;
+        }
+
+        // Resolve all passengers that need to move.
+        List<ServerPlayerEntity> moving =
+                new ArrayList<>();
+
+        for (int i = unchanged; i < desired.size(); i++) {
+            ServerPlayerEntity bot =
+                    VexBotIntegration.resolveBot(
+                            server,
+                            desired.get(i)
+                    );
+
+            if (bot == null || bot.getVehicle() != mount) {
+                return failure(
+                        "Cannot re-seat: "
+                                + desired.get(i)
+                                + " is not aboard right now."
+                );
             }
-            moving.add(b);
-        }
-        // the bots are removed from the list first so the seat watcher does not mistake this for an unexpected dismount
-        List<String> backup = new ArrayList<>(m.passengers());
-        m.passengers().clear();
-        for (int i = moving.size() - 1; i >= 0; i--) moving.get(i).stopRiding();
-        for (int i = 0; i < k; i++) m.passengers().add(desired.get(i));
 
-        boolean ok = b.startRiding(mount, false, true)
-        && b.getVehicle() == mount;
-
-if (!ok) {
-    ok = b.startRiding(mount, true, true)
-            && b.getVehicle() == mount;
-}
-            if (!ok) ok = b.startRiding(mount, true) && b.getVehicle() == mount;
-            if (ok) m.passengers().add(b.getNameForScoreboard());
-            else failed.add(b.getNameForScoreboard());
+            moving.add(bot);
         }
-        finish(server, m, mount);
-        m.setLastPilot(m.pilot());
+
+        // Remove moving passengers from bookkeeping first.
+        // This prevents the seat watcher from treating the
+        // temporary dismount as an unexpected dismount.
+        mountData.passengers().clear();
+
+        // Dismount in reverse order.
+        for (int i = moving.size() - 1; i >= 0; i--) {
+            moving.get(i).stopRiding();
+        }
+
+        // Restore passengers whose seats did not change.
+        for (int i = 0; i < unchanged; i++) {
+            mountData.passengers().add(desired.get(i));
+        }
+
+        // Re-seat each moving passenger.
+        List<String> failed = new ArrayList<>();
+
+        for (ServerPlayerEntity bot : moving) {
+
+            // First attempt: normal mounting.
+            boolean ok = bot.startRiding(
+                    mount,
+                    false,
+                    true
+            ) && bot.getVehicle() == mount;
+
+            // Second attempt: forced mounting.
+            if (!ok) {
+                ok = bot.startRiding(
+                        mount,
+                        true,
+                        true
+                ) && bot.getVehicle() == mount;
+            }
+
+            if (ok) {
+                mountData.passengers().add(
+                        bot.getNameForScoreboard()
+                );
+            } else {
+                failed.add(
+                        bot.getNameForScoreboard()
+                );
+            }
+        }
+
+        finish(server, mountData, mount);
+
+        mountData.setLastPilot(mountData.pilot());
+
         if (!failed.isEmpty()) {
-            return failure("Re-seating partly failed; " + String.join(", ", failed) + " could not be seated again and are now off the mount.");
+            return failure(
+                    "Re-seating partly failed; "
+                            + String.join(", ", failed)
+                            + " could not be seated again and are now off the mount."
+            );
         }
-        return success(name + " moved to seat " + seat + " of mount " + m.id() + ".");
+
+        return success(
+                name + " moved to seat "
+                        + seat
+                        + " of mount "
+                        + mountData.id() + "."
+        );
     }
 
-    public Result promote(MinecraftServer server, ManagedMount m, String botName) {
-        return setSeat(server, m, botName, 1);
+    // ----------------------------------------------------------------
+    // PROMOTE PASSENGER TO PILOT
+    // ----------------------------------------------------------------
+
+    public Result promote(
+            MinecraftServer server,
+            ManagedMount mountData,
+            String botName
+    ) {
+        return setSeat(server, mountData, botName, 1);
     }
 }

@@ -1,0 +1,90 @@
+name: Build mod jar
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+# "contents: write" is only used to attach the jar to a GitHub Release when you push a tag like v0.1.0.
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The Gradle project (the folder with settings.gradle) does not have to be the repo root:
+      # VexMount-phase1/VexMount is found automatically.
+      - name: Find the Gradle project
+        id: project
+        run: |
+          settings=$(find . -maxdepth 3 \( -name settings.gradle -o -name settings.gradle.kts \) -not -path './.git/*' \
+            | awk '{ print gsub("/", "/") " " $0 }' | sort -n | head -n 1 | cut -d' ' -f2-)
+          if [ -z "$settings" ]; then
+            echo "::error::No settings.gradle found in this repo. Upload the project files themselves (build.gradle, settings.gradle, src/, ...), not a .zip file."
+            echo "Files in the repo:"
+            find . -maxdepth 3 -not -path './.git/*' | sort | head -n 80
+            exit 1
+          fi
+          dir=$(dirname "$settings")
+          echo "Gradle project folder: $dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      # Fabric Loom 1.14 needs Gradle 9.2+. Installing it here means the build works
+      # even though gradle-wrapper.jar is not in the repo.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.2.1
+
+      - name: Build
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: gradle build --no-daemon
+
+      # Loom writes several jars to build/libs. Only the remapped mod jar goes in the mods folder,
+      # so drop the -sources / -dev / -javadoc ones.
+      - name: Collect the mod jar
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          mkdir -p dist
+          for f in build/libs/*.jar; do
+            case "$f" in
+              *-sources.jar|*-dev.jar|*-javadoc.jar) ;;
+              *) cp "$f" dist/ ;;
+            esac
+          done
+          ls -l dist
+          test -n "$(ls dist/*.jar 2>/dev/null)" || { echo "No mod jar was produced"; exit 1; }
+
+      # VexMount has no mixins, so there is no mixins json to look for.
+      - name: Check the jar contents
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          for f in dist/*.jar; do
+            unzip -l "$f" | grep -q "fabric.mod.json" || { echo "$f has no fabric.mod.json"; exit 1; }
+            unzip -l "$f" | grep -q "dev/vexmount/VexMountInitializer.class" || { echo "$f has no mod classes"; exit 1; }
+          done
+
+      - name: Upload mod jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: vexmount-jar
+          path: ${{ steps.project.outputs.dir }}/dist/*.jar
+          if-no-files-found: error
+
+      - name: Attach jar to the GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.project.outputs.dir }}/dist/*.jar

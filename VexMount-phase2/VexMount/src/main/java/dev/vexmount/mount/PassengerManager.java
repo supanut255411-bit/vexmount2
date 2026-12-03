@@ -99,9 +99,11 @@ public final class PassengerManager {
         if (restriction != null) return failure(restriction);
 
         if (bot.isSneaking()) bot.setSneaking(false); // sneaking blocks riding
-        boolean started = bot.startRiding(mount, false);
-        if (!started || bot.getVehicle() != mount) {
-            started = bot.startRiding(mount, true); // second try, skipping the riding cooldown
+        boolean started = bot.startRiding(mount, false, true);
+
+if (!started) {
+    started = bot.startRiding(mount, true, true);
+}
         }
         if (!started || bot.getVehicle() != mount) {
             return failure("Minecraft refused to seat " + name + " on mount " + m.id() + describe(mount, cap) + ".");
@@ -230,9 +232,13 @@ public final class PassengerManager {
         for (int i = moving.size() - 1; i >= 0; i--) moving.get(i).stopRiding();
         for (int i = 0; i < k; i++) m.passengers().add(desired.get(i));
 
-        List<String> failed = new ArrayList<>();
-        for (ServerPlayerEntity b : moving) {
-            boolean ok = b.startRiding(mount, false) && b.getVehicle() == mount;
+        boolean ok = b.startRiding(mount, false, true)
+        && b.getVehicle() == mount;
+
+if (!ok) {
+    ok = b.startRiding(mount, true, true)
+            && b.getVehicle() == mount;
+}
             if (!ok) ok = b.startRiding(mount, true) && b.getVehicle() == mount;
             if (ok) m.passengers().add(b.getNameForScoreboard());
             else failed.add(b.getNameForScoreboard());
